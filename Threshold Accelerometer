@@ -1,0 +1,87 @@
+
+/*
+  JERK DETECTION TEST - ESP32-S3 + MPU6050
+
+  CONNECTIONS:
+  MPU6050 VCC -> 3.3V
+  MPU6050 GND -> GND
+  MPU6050 SDA -> GPIO 8
+  MPU6050 SCL -> GPIO 9
+
+  LED:
+  GPIO 2 -> LED (through a resistor) -> GND
+
+  HOW TO RUN:
+  1. Connect the MPU6050 and LED.
+  2. Upload this file.
+  3. Open Serial Monitor at 115200 baud.
+  4. Observe the readings and test with ordinary,
+     controlled movements. Do not deliberately
+     create dangerous impacts.
+
+  NOTE:
+  GPIO 2 is an example LED pin. Change it to match
+  your ESP32-S3 board's LED pin.
+*/
+
+#include <Wire.h>
+#include <Adafruit_MPU6050.h>
+#include <Adafruit_Sensor.h>
+
+Adafruit_MPU6050 mpu;
+
+#define LED_PIN 2
+
+float previousX = 0;
+float previousY = 0;
+float previousZ = 0;
+
+float threshold = 12.0;
+
+void setup() {
+  Serial.begin(115200);
+
+  pinMode(LED_PIN, OUTPUT);
+
+  Wire.begin(8, 9);
+
+  if (!mpu.begin()) {
+    Serial.println("MPU6050 not found!");
+    while (1);
+  }
+
+  Serial.println("Jerk detection started!");
+}
+
+void loop() {
+  sensors_event_t a, g, temp;
+
+  mpu.getEvent(&a, &g, &temp);
+
+  float changeX = a.acceleration.x - previousX;
+  float changeY = a.acceleration.y - previousY;
+  float changeZ = a.acceleration.z - previousZ;
+
+  float jerkValue = sqrt(
+    changeX * changeX +
+    changeY * changeY +
+    changeZ * changeZ
+  );
+
+  Serial.print("Acceleration change: ");
+  Serial.println(jerkValue);
+
+  if (jerkValue > threshold) {
+    Serial.println("SUDDEN MOVEMENT DETECTED!");
+
+    digitalWrite(LED_PIN, HIGH);
+    delay(500);
+    digitalWrite(LED_PIN, LOW);
+  }
+
+  previousX = a.acceleration.x;
+  previousY = a.acceleration.y;
+  previousZ = a.acceleration.z;
+
+  delay(50);
+}
