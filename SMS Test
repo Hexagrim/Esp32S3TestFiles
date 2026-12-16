@@ -1,0 +1,54 @@
+
+/*
+  SMS TEST - ESP32-S3 + SIMCOM A7670C
+
+  CONNECTIONS:
+  A7670C TX -> ESP32 GPIO 17
+  A7670C RX -> ESP32 GPIO 18 (level shifting as required)
+  A7670C GND -> ESP32 GND
+
+  Power the A7670C separately.
+  
+  HOW TO RUN:
+  1. Connect the A7670C.
+  2. Insert an active SIM card.
+  3. Replace the phone number below.
+  4. Upload this file.
+  5. Open Serial Monitor at 115200 baud.
+*/
+
+#define GSM_RX 17
+#define GSM_TX 18
+
+HardwareSerial GSM(1);
+
+void setup() {
+  Serial.begin(115200);
+
+  GSM.begin(115200, SERIAL_8N1, GSM_RX, GSM_TX);
+
+  delay(3000);
+
+  Serial.println("Starting GSM test...");
+
+  GSM.println("AT");
+  delay(1000);
+
+  GSM.println("AT+CMGF=1");
+  delay(1000);
+
+  GSM.println("AT+CMGS=\"+97798XXXXXXXX\"");
+  delay(1000);
+
+  GSM.print("ESP32-S3 TEST: GSM module is working.");
+
+  GSM.write(26);
+
+  Serial.println("SMS command sent.");
+}
+
+void loop() {
+  while (GSM.available()) {
+    Serial.write(GSM.read());
+  }
+}
