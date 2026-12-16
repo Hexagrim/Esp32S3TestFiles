@@ -1,0 +1,66 @@
+
+/*
+  ROTATION TEST - ESP32-S3 + MPU6050
+
+  CONNECTIONS:
+  MPU6050 VCC -> 3.3V
+  MPU6050 GND -> GND
+  MPU6050 SDA -> GPIO 8
+  MPU6050 SCL -> GPIO 9
+
+  HOW TO RUN:
+  1. Connect the MPU6050.
+  2. Upload this file.
+  3. Open Serial Monitor at 115200 baud.
+  4. Rotate the sensor and observe the values.
+*/
+
+#include <Wire.h>
+#include <Adafruit_MPU6050.h>
+#include <Adafruit_Sensor.h>
+
+Adafruit_MPU6050 mpu;
+
+void setup() {
+  Serial.begin(115200);
+
+  Wire.begin(8, 9);
+
+  if (!mpu.begin()) {
+    Serial.println("MPU6050 not found!");
+    while (1);
+  }
+
+  Serial.println("MPU6050 connected!");
+}
+
+void loop() {
+  sensors_event_t a, g, temp;
+
+  mpu.getEvent(&a, &g, &temp);
+
+  float roll = atan2(a.acceleration.y,
+                     a.acceleration.z) * 180.0 / PI;
+
+  float pitch = atan2(-a.acceleration.x,
+                      sqrt(a.acceleration.y * a.acceleration.y +
+                           a.acceleration.z * a.acceleration.z))
+                * 180.0 / PI;
+
+  Serial.print("Roll: ");
+  Serial.print(roll);
+
+  Serial.print(" | Pitch: ");
+  Serial.print(pitch);
+
+  Serial.print(" | Gyro X: ");
+  Serial.print(g.gyro.x);
+
+  Serial.print(" | Gyro Y: ");
+  Serial.print(g.gyro.y);
+
+  Serial.print(" | Gyro Z: ");
+  Serial.println(g.gyro.z);
+
+  delay(100);
+}
