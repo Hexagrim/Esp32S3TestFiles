@@ -1,0 +1,440 @@
+
+/*
+  ESP32-S3 ACCIDENT DETECTOR
+
+  COMPONENTS:
+  1. ESP32-S3 N16R8
+  2. MPU6050
+  3. u-blox NEO-6M GPS
+  4. SIMCOM A7670C GSM
+  5. Active buzzer
+
+  ---------------- WIRING ----------------
+
+  MPU6050:
+  VCC  -> ESP32 3.3V
+  GND  -> ESP32 GND
+  SDA  -> GPIO 8
+  SCL  -> GPIO 9
+  AD0  -> GND
+
+  GPS NEO-6M:
+  VCC  -> Suitable breakout power
+  GND  -> ESP32 GND
+  TX   -> GPIO 18 (ESP32 RX)
+  RX   -> GPIO 17 (ESP32 TX)
+
+  SIMCOM A7670C:
+  TX   -> GPIO 15 (ESP32 RX)
+  RX   -> GPIO 16 (ESP32 TX)
+  GND  -> Common GND
+
+  IMPORTANT:
+  Bare A7670C UART uses 1.8V logic.
+  Use a compatible 1.8V/3.3V UART level translator.
+  A development board may already include one.
+
+  A7670C bare module:
+  VBAT -> Regulated 3.4V-4.2V supply
+  GND  -> Common GND
+  Supply must support modem current peaks.
+
+  Do not power GSM from ESP32 3.3V.
+
+  BUZZER:
+  Positive -> GPIO 4 through suitable driver
+  Negative -> GND
+
+  ---------------- SETTINGS ----------------
+*/
+
+#include <Wire.h>
+#include <Adafruit_MPU6050.h>
+#include <Adafruit_Sensor.h>
+#include <TinyGPSPlus.h>
+
+// ---------------- PINS ----------------
+
+#define SDA_PIN 8
+#define SCL_PIN 9
+
+#define GPS_RX 18
+#define GPS_TX 17
+
+#define MODEM_RX 15
+#define MODEM_TX 16
+
+#define BUZZER_PIN 4
+
+// ---------------- SETTINGS ----------------
+
+// Replace with the emergency contact number.
+// Include country code.
+const char PHONE_NUMBER[] = "+97798XXXXXXXX";
+
+// MPU6050 thresholds
+const float IMPACT_THRESHOLD = 3.5;
+const float COMBINED_IMPACT_THRESHOLD = 2.5;
+const float ROTATION_THRESHOLD = 250.0;
+
+// Buzzer duration
+const unsigned long BUZZER_DURATION = 10000;
+
+// GPS waiting time
+const unsigned long GPS_WAIT_TIME = 20000;
+
+// ---------------- OBJECTS ----------------
+
+Adafruit_MPU6050 mpu;
+TinyGPSPlus gps;
+
+HardwareSerial GPS(1);
+HardwareSerial MODEM(2);
+
+// ---------------- VARIABLES ----------------
+
+bool accidentDetected = false;
+bool accidentSent = false;
+bool modemReady = false;
+
+unsigned long buzzerStart = 0;
+
+float accelerationG = 0;
+float rotationDPS = 0;
+
+// ---------------- MODEM FUNCTIONS ----------------
+
+String readModem(unsigned long timeout) {
+
+  String response = "";
+  unsigned long start = millis();
+
+  while (millis() - start < timeout) {
+
+    while (MODEM.available()) {
+      response += (char)MODEM.read();
+    }
+
+    if (response.indexOf("OK") >= 0 ||
+        response.indexOf("ERROR") >= 0) {
+      break;
+    }
+
+    delay(5);
+  }
+
+  return response;
+}
+
+bool waitForModem(String expected,
+                  unsigned long timeout) {
+
+  String response = "";
+  unsigned long start = millis();
+
+  while (millis() - start < timeout) {
+
+    while (MODEM.available()) {
+
+      char c = MODEM.read();
+      response += c;
+
+      if (response.indexOf(expected) >= 0) {
+        return true;
+      }
+
+      if (response.indexOf("ERROR") >= 0 ||
+          response.indexOf("+CMS ERROR") >= 0) {
+        return false;
+      }
+    }
+
+    delay(5);
+  }
+
+  return false;
+}
+
+bool sendSMS(String message) {
+
+  if (!modemReady) {
+    Serial.println("Modem is not ready!");
+    return false;
+  }
+
+  while (MODEM.available()) MODEM.read();
+
+  MODEM.println("AT+CMGF=1");
+
+  if (!waitForModem("OK", 5000)) {
+    Serial.println("SMS text mode failed");
+    return false;
+  }
+
+  MODEM.print("AT+CMGS=\"");
+  MODEM.print(PHONE_NUMBER);
+  MODEM.println("\"");
+
+  if (!waitForModem(">", 10000)) {
+    Serial.println("SMS prompt failed");
+    return false;
+  }
+
+  MODEM.print(message);
+  MODEM.write(26); // CTRL+Z sends the SMS
+
+  if (waitForModem("+CMGS:", 45000)) {
+    Serial.println("SMS SENT SUCCESSFULLY!");
+    return true;
+  }
+
+  Serial.println("SMS FAILED!");
+  return false;
+}
+
+// ---------------- GPS FUNCTIONS ----------------
+
+bool getGPSLocation() {
+
+  unsigned long start = millis();
+
+  while (millis() - start < GPS_WAIT_TIME) {
+
+    while (GPS.available()) {
+      gps.encode(GPS.read());
+    }
+
+    if (gps.location.isValid() &&
+        gps.location.age() < 10000) {
+      return true;
+    }
+
+    delay(5);
+  }
+
+  return gps.location.isValid() &&
+         gps.location.age() < 10000;
+}
+
+// ---------------- ACCIDENT DETECTION ----------------
+
+void checkAccident() {
+
+  sensors_event_t accel;
+  sensors_event_t gyro;
+  sensors_event_t temperature;
+
+  mpu.getEvent(&accel, &gyro, &temperature);
+
+  // Convert acceleration to G
+  float ax = accel.acceleration.x;
+  float ay = accel.acceleration.y;
+  float az = accel.acceleration.z;
+
+  accelerationG =
+    sqrt(ax * ax + ay * ay + az * az) / 9.80665;
+
+  // Convert radians/sec to degrees/sec
+  float gx = gyro.gyro.x;
+  float gy = gyro.gyro.y;
+  float gz = gyro.gyro.z;
+
+  rotationDPS =
+    sqrt(gx * gx + gy * gy + gz * gz)
+    * 180.0 / PI;
+
+  Serial.print("Acceleration: ");
+  Serial.print(accelerationG);
+
+  Serial.print(" G | Rotation: ");
+  Serial.print(rotationDPS);
+
+  Serial.println(" DPS");
+
+  bool impact =
+    accelerationG >= IMPACT_THRESHOLD;
+
+  bool combinedImpact =
+    accelerationG >= COMBINED_IMPACT_THRESHOLD &&
+    rotationDPS >= ROTATION_THRESHOLD;
+
+  if (impact || combinedImpact) {
+
+    accidentDetected = true;
+
+    Serial.println("POSSIBLE ACCIDENT DETECTED!");
+
+  }
+}
+
+// ---------------- EMERGENCY FUNCTION ----------------
+
+void triggerEmergency() {
+
+  if (accidentSent) return;
+
+  accidentSent = true;
+
+  Serial.println("EMERGENCY ACTIVATED!");
+
+  digitalWrite(BUZZER_PIN, HIGH);
+  buzzerStart = millis();
+
+  Serial.println("Checking GPS...");
+
+  bool locationFound = getGPSLocation();
+
+  String message =
+    "EMERGENCY ALERT! Possible accident detected.";
+
+  if (locationFound) {
+
+    double latitude = gps.location.lat();
+    double longitude = gps.location.lng();
+
+    message += "\nLatitude: ";
+    message += String(latitude, 6);
+
+    message += "\nLongitude: ";
+    message += String(longitude, 6);
+
+    message += "\nMap: https://maps.google.com/?q=";
+    message += String(latitude, 6);
+    message += ",";
+    message += String(longitude, 6);
+
+    Serial.println("GPS LOCATION FOUND!");
+
+    Serial.print("Latitude: ");
+    Serial.println(latitude, 6);
+
+    Serial.print("Longitude: ");
+    Serial.println(longitude, 6);
+
+  } else {
+
+    message += "\nGPS location unavailable.";
+
+    Serial.println("GPS FIX NOT AVAILABLE!");
+  }
+
+  Serial.println("Sending emergency SMS...");
+
+  bool sent = sendSMS(message);
+
+  if (!sent) {
+    Serial.println("Emergency SMS was NOT confirmed.");
+  }
+}
+
+// ---------------- SETUP ----------------
+
+void setup() {
+
+  Serial.begin(115200);
+
+  pinMode(BUZZER_PIN, OUTPUT);
+  digitalWrite(BUZZER_PIN, LOW);
+
+  // Initialize I2C
+  Wire.begin(SDA_PIN, SCL_PIN);
+
+  // Initialize MPU6050
+  if (!mpu.begin()) {
+
+    Serial.println("MPU6050 NOT FOUND!");
+
+    while (true) {
+      delay(1000);
+    }
+  }
+
+  Serial.println("MPU6050 CONNECTED!");
+
+  mpu.setAccelerometerRange(
+    MPU6050_RANGE_16_G
+  );
+
+  mpu.setGyroRange(
+    MPU6050_RANGE_2000_DEG
+  );
+
+  mpu.setFilterBandwidth(
+    MPU6050_BAND_21_HZ
+  );
+
+  // Initialize GPS
+  GPS.begin(9600, SERIAL_8N1, GPS_RX, GPS_TX);
+
+  Serial.println("GPS INITIALIZED!");
+
+  // Initialize GSM
+  MODEM.begin(115200, SERIAL_8N1,
+              MODEM_RX, MODEM_TX);
+
+  Serial.println("Starting A7670C...");
+
+  delay(8000);
+
+  // Test modem communication
+  MODEM.println("AT");
+
+  String response = readModem(3000);
+
+  if (response.indexOf("OK") >= 0) {
+
+    modemReady = true;
+
+    Serial.println("A7670C CONNECTED!");
+
+  } else {
+
+    Serial.println("A7670C NOT RESPONDING!");
+  }
+
+  if (modemReady) {
+
+    MODEM.println("AT+CMGF=1");
+
+    String smsMode = readModem(3000);
+
+    if (smsMode.indexOf("OK") < 0) {
+      Serial.println("SMS MODE SETUP FAILED!");
+    }
+  }
+
+  Serial.println("--------------------------");
+  Serial.println("ACCIDENT DETECTOR READY");
+  Serial.println("--------------------------");
+}
+
+// ---------------- MAIN LOOP ----------------
+
+void loop() {
+
+  // Continuously read GPS data
+  while (GPS.available()) {
+    gps.encode(GPS.read());
+  }
+
+  // Stop buzzer after configured duration
+  if (buzzerStart > 0 &&
+      millis() - buzzerStart >= BUZZER_DURATION) {
+
+    digitalWrite(BUZZER_PIN, LOW);
+    buzzerStart = 0;
+  }
+
+  // Check movement until accident detected
+  if (!accidentSent) {
+
+    checkAccident();
+
+    if (accidentDetected) {
+
+      triggerEmergency();
+    }
+  }
+
+  delay(100);
+}
